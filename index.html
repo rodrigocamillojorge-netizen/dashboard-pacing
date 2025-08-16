@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Dashboard de Pacing</title>
+  <!-- Tailwind Play CDN (suficiente para projeto estático) -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    .bar { height: 18px; border-radius: 9999px; }
+    .tick { position: absolute; top: -20px; width: 0; height: 0; border-left: 7px solid transparent; border-right: 7px solid transparent; border-bottom: 10px solid #111827; }
+    .scale-label { font-size: 10px; color: #6b7280; }
+    .chip { font-size: 12px; padding: 2px 8px; border-radius: 9999px; }
+  </style>
+</head>
+<body class="bg-gray-50 text-gray-900">
+  <div class="max-w-3xl mx-auto p-6 space-y-6">
+    <header class="space-y-1">
+      <h1 class="text-2xl font-bold">Pacing de Campanha</h1>
+      <p class="text-sm text-gray-600">Comparação entre <strong>Prevista (baseline)</strong> e <strong>Entregue (real)</strong> com referência <strong>D-1</strong>.</p>
+    </header>
+
+    <!-- Formulário de entrada -->
+    <section class="bg-white rounded-2xl shadow p-4 space-y-3">
+      <div class="grid grid-cols-2 gap-3">
+        <label class="text-sm">Anunciante
+          <input id="anunciante" class="mt-1 w-full border rounded-lg p-2" placeholder="Honda" />
+        </label>
+        <label class="text-sm">Plataforma
+          <input id="plataforma" class="mt-1 w-full border rounded-lg p-2" placeholder="Meta" />
+        </label>
+        <label class="text-sm">Budget Total (R$)
+          <input id="budget" type="number" class="mt-1 w-full border rounded-lg p-2" placeholder="100000" />
+        </label>
+        <div class="grid grid-cols-2 gap-3">
+          <label class="text-sm">Início
+            <input id="inicio" type="date" class="mt-1 w-full border rounded-lg p-2" />
+          </label>
+          <label class="text-sm">Fim
+            <input id="fim" type="date" class="mt-1 w-full border rounded-lg p-2" />
+          </label>
+        </div>
+        <label class="text-sm">Data de referência (D-1)
+          <input id="ref" type="date" class="mt-1 w-full border rounded-lg p-2" />
+        </label>
+        <label class="text-sm">Gasto acumulado até D-1 (R$)
+          <input id="gasto" type="number" class="mt-1 w-full border rounded-lg p-2" placeholder="49500" />
+        </label>
+      </div>
+      <div class="flex items-center gap-3">
+        <label class="text-sm flex items-center gap-2"><span>Tolerância (%)</span>
+          <input id="tol" type="number" class="border rounded-lg p-2 w-24" value="5"/>
+        </label>
+        <button id="calcBtn" class="ml-auto px-4 py-2 bg-black text-white rounded-xl">Calcular</button>
+      </div>
+    </section>
+
+    <!-- Resultado -->
+    <section class="bg-white rounded-2xl shadow p-5 space-y-4">
+      <div class="flex items-center justify-between">
+        <div>
+          <h2 class="font-semibold">Resultado</h2>
+          <p id="sub" class="text-sm text-gray-600"></p>
+        </div>
+        <div class="flex gap-2 items-center">
+          <span id="chipStatus" class="chip hidden"></span>
+          <span id="chipAhead" class="chip hidden bg-gray-100 text-gray-700">Adiantada</span>
+        </div>
+      </div>
+
+      <!-- Escala -->
+      <div class="relative">
+        <div class="flex justify-between px-1">
+          <span class="scale-label">0%</span>
+          <span class="scale-label">100%</span>
+        </div>
+        <div class="mt-2 h-1 bg-gray-200 rounded-full"></div>
+      </div>
+
+      <!-- Barra prevista (baseline) com seta -->
+      <div class="relative mt-2">
+        <div id="tick" class="tick" style="left:0%"></div>
+        <div class="w-full bg-gray-100 rounded-full">
+          <div id="barPrev" class="bar bg-gray-400" style="width:0%"></div>
+        </div>
+        <div class="mt-1 text-xs text-gray-700" id="labelPrev">Prevista: 0% • R$0</div>
+      </div>
+
+      <!-- Barra entregue -->
+      <div>
+        <div class="w-full bg-gray-100 rounded-full">
+          <div id="barReal" class="bar bg-red-500" style="width:0%"></div>
+        </div>
+        <div class="mt-1 text-xs" id="labelReal">Entregue: 0% • R$0</div>
+      </div>
+    </section>
+
+    <!-- Dicas -->
+    <section class="text-xs text-gray-500">
+      <p>Regra de status: <code>on track</code> se <em>Entregue_% ≥ Prevista_% × (1 − tolerância)</em>. Caso contrário, <code>fora do track</code>. Se Entregue_% &gt; Prevista_%, exibe “Adiantada”.</p>
+    </section>
+  </div>
+
+  <script>
+    function parseBRL(n){
+      if (!isFinite(n)) return 'R$0';
+      return n.toLocaleString('pt-BR', { style:'currency', currency:'BRL' });
+    }
+    function clamp(v, min, max){ return Math.max(min, Math.min(max, v)); }
+    function daysInclusive(a,b){ const ms=24*60*60*1000; return Math.floor((b-a)/ms)+1; }
+
+    function computePacing({budget_total, inicio, fim, data_referencia, gasto_acumulado, tolerancia}){
+      const dIni=new Date(inicio), dFim=new Date(fim), dRef=new Date(data_referencia);
+      const diasTot=daysInclusive(dIni,dFim);
+      const diasPass=clamp(daysInclusive(dIni, dRef), 0, diasTot);
+      const prevPerc = diasTot>0 ? diasPass/diasTot : 0;
+      const prevVal = budget_total * prevPerc;
+      const realPerc = budget_total>0 ? gasto_acumulado / budget_total : 0;
+      const onTrack = realPerc >= prevPerc * (1 - tolerancia);
+      return {prevPerc, prevVal, realPerc, onTrack};
+    }
+
+    function setChip(el, text, bg, color){
+      el.textContent = text; el.classList.remove('hidden'); el.style.backgroundColor = bg; el.style.color = color;
+    }
+
+    function render(){
+      const anunciante = document.getElementById('anunciante').value || '—';
+      const plataforma = document.getElementById('plataforma').value || '—';
+      const budget = parseFloat(document.getElementById('budget').value || '0');
+      const inicio = document.getElementById('inicio').value;
+      const fim = document.getElementById('fim').value;
+      const ref = document.getElementById('ref').value;
+      const gasto = parseFloat(document.getElementById('gasto').value || '0');
+      const tol = (parseFloat(document.getElementById('tol').value || '5')/100);
+
+      if(!inicio || !fim || !ref){ alert('Preencha as datas.'); return; }
+
+      const {prevPerc, prevVal, realPerc, onTrack} = computePacing({
+        budget_total: budget,
+        inicio, fim, data_referencia: ref,
+        gasto_acumulado: gasto,
+        tolerancia: tol,
+      });
+
+      // Atualiza barras
+      const prevPct = Math.round(prevPerc*1000)/10;
+      const realPct = Math.round(realPerc*1000)/10;
+
+      document.getElementById('barPrev').style.width = (prevPerc*100)+'%';
+      document.getElementById('barReal').style.width = (clamp(realPerc,0,1)*100)+'%';
+
+      // Seta
+      const tick = document.getElementById('tick');
+      tick.style.left = `calc(${prevPerc*100}% - 7px)`;
+
+      // Rótulos
+      document.getElementById('labelPrev').textContent = `Prevista: ${prevPct}% • ${parseBRL(prevVal)}`;
+      const labelReal = document.getElementById('labelReal');
+      labelReal.textContent = `Entregue: ${realPct}% • ${parseBRL(gasto)}`;
+      labelReal.className = 'mt-1 text-xs ' + (onTrack ? 'text-green-700' : 'text-red-700');
+
+      // Status chips
+      const chipStatus = document.getElementById('chipStatus');
+      const chipAhead = document.getElementById('chipAhead');
+      chipStatus.className = 'chip'; chipStatus.classList.add('hidden');
+      chipAhead.classList.add('hidden');
+
+      const barReal = document.getElementById('barReal');
+      barReal.className = 'bar ' + (onTrack ? 'bg-green-500' : 'bg-red-500');
+
+      if(onTrack){ setChip(chipStatus, 'On track', '#DCFCE7', '#166534'); } else { setChip(chipStatus, 'Fora do track', '#FEE2E2', '#991B1B'); }
+      if(realPerc > prevPerc){ chipAhead.classList.remove('hidden'); }
+
+      // Subtítulo
+      document.getElementById('sub').textContent = `${anunciante} • ${plataforma} • Budget ${parseBRL(budget)} • Ref D-1: ${ref}`;
+    }
+
+    // Pré-preencher exemplo Honda/Meta 01–31/08
+    function yyyymmdd(d){ return d.toISOString().slice(0,10); }
+    (function preset(){
+      document.getElementById('anunciante').value = 'Honda';
+      document.getElementById('plataforma').value = 'Meta';
+      document.getElementById('budget').value = 100000;
+      document.getElementById('inicio').value = '2025-08-01';
+      document.getElementById('fim').value = '2025-08-31';
+      document.getElementById('ref').value = '2025-08-14'; // D-1 do dia 15/08
+      document.getElementById('gasto').value = 49500;
+      render();
+    })();
+
+    document.getElementById('calcBtn').addEventListener('click', render);
+  </script>
+</body>
+</html>
